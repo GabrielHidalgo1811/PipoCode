@@ -1,0 +1,3 @@
+importScripts('https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js');
+const ready=loadPyodide();
+self.onmessage=async ({data})=>{try{const py=await ready;let out=[];py.setStdout({batched:s=>out.push(s)});py.setStderr({batched:s=>out.push(s)});const scope=py.toPy({});try{await py.runPythonAsync(data,{globals:scope});self.postMessage({output:out.join('\n')});}finally{scope.destroy();}}catch(e){self.postMessage({error:String(e)});}};
