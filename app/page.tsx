@@ -13,8 +13,12 @@ function Stars({count}:{count:number}){return <span className="stars" aria-label
 import {useSounds} from './sounds';
 import Mascot from './mascot';
 const worlds=['Mis primeros pasos','Tomar decisiones','Organizar información','Pensar como programador','Descubrir Pandas','Analizar datos'];
-const url=process.env.NEXT_PUBLIC_SUPABASE_URL,key=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-const db=url&&key?createClient(url,key):null;
+const url=process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/+$/, ''),key=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+declare global {
+ interface Window { pipoClient?: ReturnType<typeof makeClient> }
+}
+function makeClient(endpoint:string,publicKey:string){return createClient(endpoint,publicKey)}
+const db=typeof window!=='undefined'&&url&&key?(window.pipoClient??=makeClient(url,key)):null;
 export default function Home(){
 const sound=useSounds()
 const [session,S]=useState<Session|null>(null),[email,E]=useState(''),[password,P]=useState(''),[notice,N]=useState(''),[done,D]=useState<number[]>([]),[level,L]=useState(0),[stage,T]=useState(0),[code,C]=useState(lessons[0].guided),[output,O]=useState(''),[busy,B]=useState(false),[passed,Q]=useState(false);
@@ -69,7 +73,30 @@ const start=world*5
 const next=titles.findIndex((_,i)=>!done.includes(i+1))
 const current=next<0?29:next
 const worker=useRef<Worker|null>(null),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
-useEffect(()=>{if(!db)return;db.auth.getSession().then(({data})=>S(data.session));const {data}=db.auth.onAuthStateChange((_,s)=>S(s));return ()=>data.subscription.unsubscribe();},[]);
+const [pending,setPending]=useState(false)
+const [message,setMessage]=useState('')
+const [connection,setConnection]=useState('')
+const [register,setRegister]=useState(false)
+const dialog=useRef<HTMLDialogElement>(null)
+useEffect(()=>{
+ if(!db)return
+ const {data}=db.auth.onAuthStateChange((_,session)=>{
+   S(session)
+   if(session)P('')
+ })
+ return ()=>data.subscription.unsubscribe()
+},[])
+async function showAccount(){
+ setMessage('');setRegister(false);dialog.current?.showModal()
+ if(!url||!key){setConnection('Esta versión se compiló sin '+[!url&&'NEXT_PUBLIC_SUPABASE_URL',!key&&'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY'].filter(Boolean).join(' y ')+'. Revisa las variables de Production en Vercel y vuelve a desplegar.');return}
+ setConnection('Comprobando conexión…')
+ try{
+   const response=await fetch(url+'/auth/v1/settings',{headers:{apikey:key},signal:AbortSignal.timeout(8000)})
+   if(!response.ok){setConnection(response.status===401?'Supabase rechazó la clave pública.':'Supabase no está disponible.');return}
+   const settings=await response.json()
+   setConnection(!settings.external?.email?'El acceso por correo está desactivado.':settings.disable_signup?'Registro cerrado. Puedes entrar con una cuenta existente.':'Conexión con Supabase verificada.')
+ }catch{setConnection('No se pudo verificar la conexión. Revisa tu red e intenta entrar.')}
+}
 useEffect(()=>{
  let local:Scores={}
  try{local=JSON.parse(localStorage.getItem(storage)||'{}')||{}}catch{}
@@ -108,7 +135,43 @@ function run(){sound.prepare();clearFeedback();setHint(false);N('');stop();B(tru
  }
 };w.postMessage({code,pandas:level>=20,checkWork:stage>0&&level>0});}
 
-async function auth(register:boolean){if(!db){N('Configura Supabase en .env.local');return;}const {error}=register?await db.auth.signUp({email,password}):await db.auth.signInWithPassword({email,password});N(error?error.message:register?'Revisa tu correo para confirmar tu cuenta.':'¡Bienvenido!');}
+async function auth(){
+ if(pending)return
+ if(!db){setMessage('El acceso aún no está disponible. Vuelve a cargar la página.');return}
+ setPending(true);setMessage('')
+ try{
+   const credentials={email:email.trim(),password}
+   const {data,error}=register
+    ?await db.auth.signUp({...credentials,options:{emailRedirectTo:window.location.origin+'/'}})
+    :await db.auth.signInWithPassword(credentials)
+   if(error){
+     const errors:Record<string,string>={
+       invalid_credentials:'El correo o la contraseña son incorrectos.',
+       email_not_confirmed:'Confirma tu correo antes de entrar.',
+       weak_password:'Prueba una contraseña más larga y variada.',
+       user_already_exists:'Ya existe una cuenta. Prueba iniciar sesión.',
+       signup_disabled:'El registro está desactivado.',
+       email_address_invalid:'Revisa el formato del correo.'
+     }
+     setMessage(errors[error.code||'']||(error.status===429?'Demasiados intentos. Espera unos minutos.':error.status===0||error.name==='AuthRetryableFetchError'?'No se pudo conectar con Supabase. Revisa tu red.':'No se pudo completar la solicitud. Revisa los datos y vuelve a intentarlo.'))
+     return
+   }
+   P('')
+   if(data.session){dialog.current?.close();N('¡Bienvenido a PipoCode!')}
+   else {setRegister(false);setMessage('Revisa tu correo para confirmar la cuenta antes de entrar.')}
+ }catch{setMessage('No se pudo conectar con Supabase. Inténtalo nuevamente.')}
+ finally{setPending(false)}
+}
+async function logout(){
+ if(!db||pending)return
+ setPending(true)
+ try{
+   const {error}=await db.auth.signOut({scope:'local'})
+   if(error)setMessage('No se pudo cerrar la sesión. Vuelve a intentarlo.')
+   else{E('');P('');dialog.current?.close()}
+ }catch{setMessage('No se pudo cerrar la sesión. Revisa tu conexión.')}
+ finally{setPending(false)}
+}
 
 const mood=busy?'thinking':passed?'happy':hint?'wink':problem||output?'retry':stage?'focus':'normal'
 return <><header><strong><b>&lt;/&gt;</b> Pipo<span>Code</span></strong>
@@ -118,7 +181,7 @@ return <><header><strong><b>&lt;/&gt;</b> Pipo<span>Code</span></strong>
 <path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/>
 <path d={sound.enabled?'M16 8q4 4 0 8M19 5q7 7 0 14':'M16 9l6 6m0-6-6 6'}/></svg></button>
 <span className="xp">⚡ {done.length*20} XP</span>
-<button onClick={()=>document.querySelector('dialog')?.showModal()}>{session?'Perfil':'Entrar'}</button></header>
+<button onClick={showAccount}>{session?'Perfil':'Entrar'}</button></header>
 <main>{warning&&<p role="alert">{warning}</p>}{map?<section>
 <div className="heading"><button aria-label="Mundo anterior" disabled={!world} onClick={()=>{N('');setWorld(world-1)}}>‹</button>
 <div><small>MUNDO {world+1} DE 6</small><h1>{names[world]}</h1><span>{worlds[world]} · Niveles {start+1}–{start+5}</span></div>
@@ -166,7 +229,21 @@ return <button key={i} className={'node '+(won?'won':locked?'locked':'active')} 
 <p>{output==='(Sin salida)'?'Usa print() para mostrar el resultado.':'Compara los valores, las mayúsculas y los saltos de línea.'}</p>
 <b>Tu salida</b><pre>{output}</pre><b>Salida esperada</b><pre className="example">{expected}</pre>
 </div>:<pre>{output||'Aquí aparecerá tu resultado.'}</pre>}
-</div>{passed&&<button className="success" onClick={()=>{ask(true);choose("");window.scrollTo(0,0)}}>¡Correcto! Continuar →</button>}</div><p role="status">{notice}</p></section>}</main><dialog><button style={{float:"right"}} onClick={()=>document.querySelector("dialog")?.close()}>Cerrar</button><p role="status">{notice}</p><div><h2>Guarda tu aventura</h2>{session?<><p>{session.user.email}</p><button onClick={()=>db?.auth.signOut()}>Cerrar sesión</button></>:<><p>Los niveles se sincronizan con tu cuenta. Las estrellas y los tiempos se guardan en este navegador por separado para cada cuenta e invitado.</p><input aria-label="Correo" type="email" placeholder="Correo" value={email} onChange={e=>E(e.target.value)}/><input aria-label="Contraseña" type="password" placeholder="Contraseña" value={password} onChange={e=>P(e.target.value)}/><div className="actions"><button onClick={()=>auth(false)}>Entrar</button><button onClick={()=>auth(true)}>Crear cuenta</button></div></>}</div></dialog></>;}
+</div>{passed&&<button className="success" onClick={()=>{ask(true);choose("");window.scrollTo(0,0)}}>¡Correcto! Continuar →</button>}</div><p role="status">{notice}</p></section>}</main><dialog ref={dialog} onClose={()=>P('')} aria-labelledby="accountTitle">
+<button style={{float:"right"}} onClick={()=>dialog.current?.close()}>Cerrar</button>
+<h2 id="accountTitle">{session?'Mi perfil':register?'Crear cuenta':'Iniciar sesión'}</h2>
+<p role="status" style={{background:"#edfafa",padding:12,borderRadius:12,overflowWrap:"anywhere"}}>{connection}</p>
+{session?<><p>{session.user.email}</p><button disabled={pending} onClick={logout}>Cerrar sesión</button></>:
+<form onSubmit={event=>{event.preventDefault();void auth()}}>
+<p>Los niveles se sincronizan con tu cuenta. Las estrellas y los tiempos se guardan en este navegador. El progreso de invitado queda separado.</p>
+<label>Correo<input required type="email" autoComplete="email" name="email" value={email} onChange={e=>E(e.target.value)}/></label>
+<label>Contraseña<input required minLength={register?6:1} type="password" name="password" autoComplete={register?'new-password':'current-password'} value={password} onChange={e=>P(e.target.value)}/></label>
+<div className="actions">
+<button type="submit" disabled={pending||!url||!key}>{pending?'Conectando…':register?'Registrarme':'Entrar'}</button>
+<button type="button" className="leave" disabled={pending} onClick={()=>{setRegister(!register);setMessage('');P('')}}>{register?'Ya tengo cuenta':'Crear cuenta'}</button>
+</div></form>}
+<p role="alert" style={{fontWeight:700}}>{message}</p>
+</dialog></>;}
 
 function Preview(){
  const [file,select]=useState('ventas')
@@ -182,3 +259,4 @@ function Preview(){
  <table><tbody>{csv.split(/\r?\n/).map((line,i)=><tr key={i}>{line.split(',').map((v,j)=>i?<td key={j}>{v||'Sin dato'}</td>:<th key={j}>{v}</th>)}</tr>)}</tbody></table>
  <pre>import pandas as pd{'\n'}df = pd.read_csv('{file}.csv')</pre></details>
 }
+
